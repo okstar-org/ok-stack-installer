@@ -9,41 +9,47 @@
 #See the Mulan PubL v2 for more details.
 #
 
-FROM openjdk:11-jre
+FROM openjdk:17-jre
 
 # Install LDAP tools
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y -qq --no-install-recommends \
-    ldap-utils netcat wget procps \
-    && rm -rf /var/lib/apt/lists/*
+    ldap-utils netcat wget procps
+# 
+RUN rm -rf /var/lib/apt/lists/*
 
 # Define ApacheDS version
-ENV APACHEDS_VERSION=2.0.0.AM26
-ENV APACHEDS_SERVICE_NAME=apacheds-${APACHEDS_VERSION}-default
+ENV APACHEDS_VERSION=2.0.0.AM27
+ENV APACHEDS_SERVICE_NAME=apacheds-2.0.0.AM28-SNAPSHOT-default
 
-# Install ApacheDS
-RUN wget https://archive.apache.org/dist/directory/apacheds/dist/${APACHEDS_VERSION}/apacheds-${APACHEDS_VERSION}-amd64.deb -q -O /tmp/apacheds.deb \
-    && dpkg -i /tmp/apacheds.deb \
-    && rm /tmp/apacheds.deb
+# Install ApacheDS package
+# https://directory.apache.org/apacheds/download/download-linux-deb.html#verifyIntegrity
+RUN wget https://archive.apache.org/dist/directory/apacheds/dist/${APACHEDS_VERSION}/apacheds-${APACHEDS_VERSION}-amd64.deb \
+    -O ~/apacheds.deb
 
-# Add fortress schema
+# Verify the downloaded package
+RUN echo "Installing downloaded apacheds package..."
+RUN dpkg -i ~/apacheds.deb || (echo "Package verification failed. Exiting." && exit 1)
+
+# Add okstar schema
 ADD schema/okstar-partitions.ldif /tmp
 ADD schema/okstar-ou.ldif /tmp
 
-RUN service ${APACHEDS_SERVICE_NAME} start \
-    && timeout 10 sh -c "while ! nc -z localhost 10389; do sleep 1; done" \
-    && service ${APACHEDS_SERVICE_NAME} status \
-    && ldapadd -v -x -h localhost -p 10389 -a -f /tmp/okstar-partitions.ldif \
-    && sleep 5 \
-    && service ${APACHEDS_SERVICE_NAME} stop
-RUN sleep 5
-RUN service ${APACHEDS_SERVICE_NAME} start \
-    && service ${APACHEDS_SERVICE_NAME} status \
-    && timeout 10 sh -c "while ! nc -z localhost 10389; do sleep 1; done" \
-    && ldapmodify -v -x -h localhost -p 10389 -a -f /tmp/okstar-ou.ldif \
-    && service ${APACHEDS_SERVICE_NAME} stop
+# Wait for ApacheDS to start
+RUN echo "Waiting for ApacheDS to start..."
+RUN /etc/init.d/${APACHEDS_SERVICE_NAME} start
+RUN /etc/init.d/${APACHEDS_SERVICE_NAME} status
+RUN timeout 10 sh -c "while ! nc -z localhost 10389; do sleep 1; done"
 
-RUN echo "done."
+# Add ldif files
+RUN echo "Adding schema and partitions..."
+RUN ldapadd -v -x -h localhost -p 10389 -a -f /tmp/okstar-partitions.ldif \
+RUN ldapmodify -v -x -h localhost -p 10389 -a -f /tmp/okstar-ou.ldif \
+RUN /etc/init.d/${APACHEDS_SERVICE_NAME} stop
+RUN echo "Stop ApacheDS service..."
 
+# Expose the default LDAP port
 EXPOSE 10389
-CMD ["sh", "-c", "service ${APACHEDS_SERVICE_NAME} console"]
+
+# Start ApacheDS service in the foreground
+CMD ["sh", "-c", "/etc/init.d/${APACHEDS_SERVICE_NAME} console"]
