@@ -2,11 +2,9 @@
 
 import os
 import subprocess
-import platform
-from platform import OsInfo
 
 
-def downDepends(o: OsInfo):
+def downDepends():
     print("Destory ...")
     os.chdir("depends")
     subprocess.run(['docker-compose', 'down'])

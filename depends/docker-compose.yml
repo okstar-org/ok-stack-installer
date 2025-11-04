@@ -1,5 +1,40 @@
-version: "3"
 services:
+
+  mariadb:
+    image: "mariadb:10.6.15"
+    volumes:
+      - /etc/localtime:/etc/localtime
+      - ./mariadb/initdb.d:/docker-entrypoint-initmysql.d
+      - mariadb_data:/var/lib/mariadb
+    environment:
+      MYSQL_ROOT_PASSWORD: okstar
+      MYSQL_DATABASE: okstar
+      MYSQL_USER: okstar
+      MYSQL_PASSWORD: okstar
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "mysqladmin" , "-h", "localhost","-uroot", "-pokstar", "ping"]  
+      timeout: 20s
+      retries: 20
+      interval: 10s
+  
+  postgres:
+    image: postgres:17.4
+    volumes:
+      - ./postgres/initdb.d:/docker-entrypoint-initdb.d
+      - postgres_data:/var/lib/postgresql/data/
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - '5432:5432'
+
   coturn:
     image: "coturn/coturn"
     restart: unless-stopped
@@ -15,13 +50,15 @@ services:
       - "49152:65535/udp" # UDP media ports for TURN relay
     volumes:
       - ${DATA_DIR}/coturn/turnserver.conf:/etc/coturn/turnserver.conf
-  
+    depends_on:
+      - mariadb
+
   minio:
     image: "quay.io/minio/minio"
     restart: unless-stopped
     environment:
       MINIO_ACCESS_KEY: "minio"
-      MINIO_SECRET_KEY: "minio1234567#"
+      MINIO_SECRET_KEY: "okstar"
     volumes:
       - ${DATA_DIR}/minio/data:/data
     ports:
@@ -29,21 +66,6 @@ services:
       - 7002:7002
     command: server -address ":7001" --console-address ":7002" /data  
     privileged: true
-
-  db:
-    image: "mariadb:10.6.15"
-    volumes:
-      - /etc/localtime:/etc/localtime
-      - ./mariadb/initdb.d:/docker-entrypoint-initdb.d
-      - ${DATA_DIR}/mariadb/data:/var/lib/mysql
-    environment:
-      MYSQL_ROOT_PASSWORD: "okstar"
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "mysqladmin" , "-h", "localhost","-uroot", "-pokstar", "ping"]  
-      timeout: 20s
-      retries: 20
-      interval: 10s
 
   apacheds:
     build:
@@ -58,13 +80,17 @@ services:
       retries: 3
 
   keycloak:
-    build:
-      context: ./keycloak
+    image: quay.io/keycloak/keycloak:26.1.4
+    command: 'start-dev --import-realm'
+    volumes:
+      - /etc/localtime:/etc/localtime
+      - ./keycloak/realm-config:/opt/keycloak/data/import
+      - ./keycloak/realm-config/keycloak-health-check.sh:/opt/keycloak/health-check.sh
     environment:
-      - KC_DB=mariadb
-      - KC_DB_USERNAME=root
-      - KC_DB_PASSWORD=okstar
-      - KC_DB_URL=jdbc:mariadb://db/keycloak?autoReconnect=true&useUnicode=true&characterEncoding=utf8
+      - KC_mysql=mariadb
+      - KC_mysql_USERNAME=root
+      - KC_mysql_PASSWORD=okstar
+      - KC_mysql_URL=jdbc:mariadb://mariadb/keycloak?autoReconnect=true&useUnicode=true&characterEncoding=utf8
       - KC_HOSTNAME_STRICT=false
       - KC_PROXY=edge
       - KC_PROXY_ADDRESS_FORWARDING=true
@@ -73,18 +99,16 @@ services:
       - KC_METRICS_ENABLED=true
       - KC_HTTP_ENABLED=true
       - KC_HTTP_PORT=8080
+      - KC_HTTP_MANAGEMENT_PORT=9990
       - KC_HTTPS_PORT=8443
       - KEYCLOAK_ADMIN=admin
       - KEYCLOAK_ADMIN_PASSWORD=okstar
       - KEYCLOAK_SAME_SITE_COOKIES=true
-    volumes:
-      - /etc/localtime:/etc/localtime
     ports:
       - 8080:8080
-      - 8443:8443
     restart: unless-stopped
     depends_on:
-      - db
+      - mariadb
       - apacheds
     healthcheck:  
       test: ["CMD", "curl", "-f", "http://localhost:9000/health/live"]  
@@ -107,19 +131,22 @@ services:
       - 8180:8180
       - 10000:10000
     depends_on:
-      - db
       - apacheds
+      - mariadb
 
   ok-stack:
-    image: "registry.cn-shenzhen.aliyuncs.com/okstarorg/${VERSION}"
+    image: "registry.cn-shenzhen.aliyuncs.com/${VERSION}"
     restart: unless-stopped
+    environment:
+      - QUARKUS_OIDC_AUTH_SERVER_URL="http://{kc.domain.com}/realms/okstar"
     ports:
-      - 1080:80
-
-    volumes:
-      - ${DATA_DIR}/ok-stack/logs:/home/okstar/ok-stack-backend/logs
-      - /var/run/docker.sock:/var/run/docker.sock
+      - 1080:8080
     depends_on:
-      - db
+      - mariadb
+      - postgres
       - apacheds
       - keycloak
+
+volumes:
+  postgres_data:
+  mariadb_data:
